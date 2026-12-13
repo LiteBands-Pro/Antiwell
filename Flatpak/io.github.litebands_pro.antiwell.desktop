@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Antiwell
+Exec=antiwell
+Comment=A simple and lightweight python IDE
+Icon=io.github.litebands_pro.antiwell
+Terminal=false
+Type=Application
+Categories=Utility;IDE;Development;
+Keywords=Python;python;py
+MimeType=text/plain;text/x-python;text/markdown;inode/directory;

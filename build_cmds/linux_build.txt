@@ -1,0 +1,1 @@
+pyinstaller --onefile --windowed --icon "src/AppIcon.png" --name "Antiwell" --add-data "AppIcon.ico:." --add-data "src/AppIcon.png:."  --add-data "src/about.txt:." src/main.py

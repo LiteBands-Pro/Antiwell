@@ -1,0 +1,38 @@
+{
+    "id": "io.github.litebands_pro.antiwell",
+    "runtime": "org.kde.Platform",
+    "runtime-version": "6.11",
+    "sdk": "org.kde.Sdk",
+    "base": "com.riverbankcomputing.PyQt.BaseApp",
+    "base-version": "6.11",
+    "command": "antiwell",
+    "finish-args": [
+        "--share=ipc",
+        "--socket=fallback-x11",
+        "--socket=wayland",
+        "--device=dri",
+        "--filesystem=xdg-run/discord-ipc-0",
+        "--filesystem=xdg-run/app/com.discordapp.Discord:create"
+    ],
+    "modules": [
+        "python3-deps.json",
+        {
+            "name": "antiwell",
+            "buildsystem": "simple",
+            "build-commands": [
+                "mkdir -p /app/lib/antiwell /app/bin /app/share/applications /app/share/metainfo /app/share/icons/hicolor/512x512/apps",
+                "cp -r src/*.py src/AppIcon.png src/assets src/locales src/about.txt /app/lib/antiwell/",
+                "install -Dm755 wrapper /app/bin/antiwell",
+                "install -Dm644 Flatpak/io.github.litebands_pro.antiwell.desktop /app/share/applications/io.github.litebands_pro.antiwell.desktop",
+                "install -Dm644 Flatpak/io.github.litebands_pro.antiwell.metainfo.xml /app/share/metainfo/io.github.litebands_pro.antiwell.metainfo.xml",
+                "install -Dm644 src/AppIcon.png /app/share/icons/hicolor/512x512/apps/io.github.litebands_pro.antiwell.png"
+            ],
+            "sources": [
+                {
+                    "type": "dir",
+                    "path": ".."
+                }
+            ]
+        }
+    ]
+}
