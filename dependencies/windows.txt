@@ -3,4 +3,5 @@ ruff
 pypresence
 pygments
 python-lsp-server
+pyte
 pywinpty
