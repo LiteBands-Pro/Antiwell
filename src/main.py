@@ -32,6 +32,8 @@ import util
 import lsp
 import syntax
 import updater
+import agents
+import extensions
 import discord
 from issues import IssuesDialog
 from i18n import t, set_language
@@ -73,6 +75,8 @@ class AntiwellApp(QMainWindow):
             self.setWindowIcon(QIcon(icon_path))
 
         self.tabs_data = {}
+        self.agent_docks = {}
+        self.extensions = extensions.load(self)
         self.sandboxed = task.is_sandboxed()
         self._terminal_sized = False
         self._version = util.CURRENT_VERSION.replace(" | ", " ")
@@ -682,6 +686,15 @@ class AntiwellApp(QMainWindow):
             task_menu.addAction(t("menu.task.build"), task.compile)
         task_menu.addAction(t("menu.task.issues"), self.issues)
 
+        if not task.is_sandboxed():
+            ai_menu = self._menu(menubar, t("menu.ai"))
+            for command, (name, _url) in agents.AGENTS.items():
+                ai_menu.addAction(name, lambda command=command: agents.open_agent(self, command))
+
+        ext_menu = self._menu(menubar, t("menu.extensions"))
+        extensions.fill_menu(self, ext_menu)
+        ext_menu.aboutToShow.connect(lambda: extensions.fill_menu(self, ext_menu))
+
         tools_menu = self._menu(menubar, t("menu.tools"))
         if not task.is_sandboxed():
             tools_menu.addAction(t("menu.tools.venv"), util.project)
@@ -967,6 +980,7 @@ class AntiwellApp(QMainWindow):
             self.tabs_data[editor]["path"] = path2
             self.tabs_data[editor]["title"] = filename
             self.mark_tab_saved(editor)
+            self._run_save_hooks(path2)
             if hasattr(editor, "set_file_path"):
                 editor.set_file_path(path2)
             discord.update_rpc(filename)
@@ -990,10 +1004,18 @@ class AntiwellApp(QMainWindow):
             self.mark_tab_saved(editor)
             discord.update_rpc(Path(path).name)
             self.statusBar().showMessage(Path(path).name + " saved", 2500)
+            self._run_save_hooks(path)
         except Exception as e:
             QMessageBox.critical(self, t("dialog.save_error.title"), t("dialog.save_error.body", err=e))
             return False
         return True
+
+    def reload_extensions(self):
+        self.extensions = extensions.load(self)
+
+    def _run_save_hooks(self, path):
+        for hook in self.extensions.save_hooks:
+            self.extensions.safe(hook, path)
 
     def open_git(self):
         import git
@@ -1060,6 +1082,8 @@ class AntiwellApp(QMainWindow):
         for widget in list(self.tabs_data):
             widget.shutdown()
         lsp.service.shutdown()
+        for dock in list(self.agent_docks.values()):
+            dock.close()
         if self.terminal_widget:
             self.terminal_widget.term.shutdown()
         super().closeEvent(event)

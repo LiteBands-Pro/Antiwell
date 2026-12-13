@@ -201,5 +201,12 @@
   "util.update.open_q": "Version {ver} is available. Open the download page?",
   "util.update.downloading": "Downloading update...",
   "util.update.restart": "Updated. Restart Antiwell to use the new version.",
-  "pref.check_updates": "Check for updates on startup"
+  "pref.check_updates": "Check for updates on startup",
+  "menu.ai": "AI",
+  "menu.extensions": "Extensions",
+  "agent.missing": "{name} isn't installed. Install it, then restart Antiwell.\n\n{url}",
+  "ext.trust": "Enable \"{name}\"? Extensions can read, change and delete your files. Only enable code you trust.",
+  "ext.error": "Extension error",
+  "ext.open_folder": "Open Extensions Folder",
+  "ext.reload": "Reload Extensions"
 }

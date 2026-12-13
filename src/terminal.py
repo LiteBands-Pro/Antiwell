@@ -1,9 +1,11 @@
+import codecs
 import os
+import re
 import struct
 import sys
 
 import pyte
-from PyQt6.QtCore import QObject, QSocketNotifier, Qt, QThread, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QObject, QSocketNotifier, Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFontMetrics, QGuiApplication, QPen
 from PyQt6.QtWidgets import QMenu, QVBoxLayout, QWidget
 
@@ -45,6 +47,10 @@ class TerminalScreen(pyte.HistoryScreen):
     def __init__(self, columns, lines, history=1000):
         super().__init__(columns, lines, history=history, ratio=0.3)
 
+# Keyboard-protocol queries that pyte would misread as colors or cursor moves.
+_UNSUPPORTED = re.compile(r"\x1b\[(?:[<>=][0-9;]*|\?[0-9;]*)u|\x1b\[[>=<][0-9;]*[a-ln-zA-Z]|\x1b\[>[0-9;]*m")
+
+
 class UnixPtyBackend(QObject):
     data_received = pyqtSignal(str)
     closed = pyqtSignal()
@@ -56,6 +62,7 @@ class UnixPtyBackend(QObject):
         self.notifier = None
         self.cwd = None
         self.shell_cmd = shell_cmd or [os.environ.get("SHELL", "/bin/bash")]
+        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
 
     def start(self):
         os.environ["TERM"] = "xterm-256color"
@@ -84,7 +91,7 @@ class UnixPtyBackend(QObject):
             self.notifier.setEnabled(False)
             self.closed.emit()
             return
-        self.data_received.emit(data.decode("utf-8", errors="replace"))
+        self.data_received.emit(self._decoder.decode(data))
 
     def write(self, text):
         if self.master_fd is None:
@@ -213,10 +220,13 @@ class TerminalWidget(QWidget):
         self.rows = 24
         self.screen = TerminalScreen(self.cols, self.rows)
         self.stream = pyte.Stream(self.screen)
+        self._partial = ""
 
         self.backend = make_backend(shell_cmd)
         self.backend.data_received.connect(self._on_data)
         self.backend.closed.connect(self._on_closed)
+        # answer cursor-position queries, full-screen programs wait for them
+        self.screen.write_process_input = self.backend.write
         # shell starts on first show so the pty gets the real size
         self._started = False
 
@@ -228,8 +238,23 @@ class TerminalWidget(QWidget):
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._show_context_menu)
 
+    def event(self, event):
+        # while the terminal has focus, Ctrl shortcuts belong to the program inside it
+        if event.type() == QEvent.Type.ShortcutOverride and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            event.accept()
+            return True
+        if event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Backtab:
+            self.backend.write("\x1b[Z")  # Shift+Tab, otherwise Qt moves focus
+            return True
+        return super().event(event)
+
     def _on_data(self, text):
-        self.stream.feed(text)
+        text = self._partial + text
+        cut = re.search(r"\x1b(\[[<>=?0-9;]*)?$", text)  # sequence split across reads
+        self._partial = text[cut.start():] if cut else ""
+        if cut:
+            text = text[:cut.start()]
+        self.stream.feed(_UNSUPPORTED.sub("", text))
         self._scroll_offset = 0
         self.update()
 
