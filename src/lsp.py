@@ -1,7 +1,9 @@
 import asyncio
 import json
 import os
+import shutil
 import sys
+import threading
 from pathlib import Path
 
 LANG_SERVERS = {
@@ -44,8 +46,7 @@ class LspClient:
         self._id = 0
         self._pending = {}
         self._reader_task = None
-        self._version = 0
-        self._uri = None
+        self._docs = {}  # uri -> (version, text)
         self._language = None
         self._loop = None
         self._ready = False
@@ -111,6 +112,9 @@ class LspClient:
 
         settings = {"plugins": dict(PYLSP_PLUGINS)}
         venv_python = _find_venv_python(root_path)
+        if not venv_python and getattr(sys, "frozen", False):
+            # otherwise jedi would treat the Antiwell binary as the interpreter
+            venv_python = shutil.which("python3") or shutil.which("python")
         if venv_python:
             settings["plugins"]["jedi"] = {"environment": venv_python}
         await self._notify("workspace/didChangeConfiguration",
@@ -155,44 +159,37 @@ class LspClient:
                     pass
 
         self._proc = None
-        self._uri = None
+        self._docs.clear()
         self._fail_pending()
 
-    async def did_open(self, path, text):
-        if not self.alive:
-            return
-        self._uri = path_to_uri(path)
-        self._version = 1
-        await self._notify("textDocument/didOpen", {
-            "textDocument": {
-                "uri": self._uri,
-                "languageId": self._language,
-                "version": self._version,
-                "text": text,
-            },
-        })
+    async def sync(self, path, text):
+        """Open the document, or send it again only if it changed."""
+        uri = path_to_uri(path)
+        version, old = self._docs.get(uri, (0, None))
+        if text == old:
+            return uri
+        self._docs[uri] = (version + 1, text)
+        if not version:
+            await self._notify("textDocument/didOpen", {"textDocument": {
+                "uri": uri, "languageId": self._language, "version": 1, "text": text}})
+        else:
+            await self._notify("textDocument/didChange", {
+                "textDocument": {"uri": uri, "version": version + 1},
+                "contentChanges": [{"text": text}]})
+        return uri
 
-    async def did_change(self, text):
-        if not self.running or not self._uri:
-            return
-        self._version += 1
-        await self._notify("textDocument/didChange", {
-            "textDocument": {"uri": self._uri, "version": self._version},
-            "contentChanges": [{"text": text}],
-        })
+    async def did_close(self, path):
+        uri = path_to_uri(path)
+        if self._docs.pop(uri, None) and self.running:
+            await self._notify("textDocument/didClose", {"textDocument": {"uri": uri}})
 
-    async def did_close(self):
-        if not self.running or not self._uri:
-            return
-        await self._notify("textDocument/didClose", {"textDocument": {"uri": self._uri}})
-        self._uri = None
-
-    async def complete(self, line, col):
-        if not self.running or not self._uri:
+    async def complete(self, path, text, line, col):
+        if not self.running:
             return []
+        uri = await self.sync(path, text)
 
         result = await self._request("textDocument/completion", {
-            "textDocument": {"uri": self._uri},
+            "textDocument": {"uri": uri},
             "position": {"line": line, "character": col},
         }, timeout=self.COMPLETE_TIMEOUT)
 
@@ -313,3 +310,58 @@ class LspClient:
             if not future.done():
                 future.set_result(None)
         self._pending.clear()
+
+
+class LspService:
+    """One language server for every tab, started on demand and stopped when idle."""
+    IDLE_SECONDS = 300
+
+    def __init__(self):
+        self._loop = None
+        self._client = LspClient()
+        self._idle = None
+        self._venv = None
+        self._busy = 0
+
+    def _submit(self, coro):
+        if self._loop is None:
+            self._loop = asyncio.new_event_loop()
+            threading.Thread(target=self._loop.run_forever, daemon=True).start()
+        return asyncio.run_coroutine_threadsafe(coro, self._loop)
+
+    def complete(self, path, text, line, col, callback):
+        async def job():
+            if self._idle:
+                self._idle.cancel()
+            self._busy += 1
+            try:
+                root = os.path.dirname(os.path.abspath(path))
+                venv = _find_venv_python(root)
+                if self._client.running and venv != self._venv:
+                    await self._client.stop()
+                if not self._client.running:
+                    self._venv = venv
+                if await self._client.start("python", root):
+                    items = await self._client.complete(path, text, line, col)
+                    if items:
+                        callback(items)
+            finally:
+                self._busy -= 1
+                if not self._busy:
+                    self._idle = self._loop.call_later(
+                        self.IDLE_SECONDS, lambda: self._loop.create_task(self._client.stop()))
+        self._submit(job())
+
+    def close(self, path):
+        if self._loop:
+            self._submit(self._client.did_close(path))
+
+    def shutdown(self):
+        if self._loop:
+            try:
+                self._submit(self._client.stop()).result(timeout=3)
+            except Exception:
+                pass
+
+
+service = LspService()

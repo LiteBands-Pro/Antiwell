@@ -2,7 +2,6 @@
 
 import time
 from pathlib import Path
-from pypresence import Presence
 from PyQt6.QtWidgets import QInputDialog, QMessageBox
 from i18n import t
 
@@ -17,10 +16,13 @@ def init_discord():
     try:
         client_id = "1487828344480464957"
         if not RPC:
+            from pypresence import Presence  # loaded only when RPC is on
+
             for pipe_num in range(10):
                 try:
-                    RPC = Presence(client_id, pipe=pipe_num)
-                    RPC.connect()
+                    client = Presence(client_id, pipe=pipe_num)
+                    client.connect()
+                    RPC = client
                     RPC.update(
                         details=t("discord.rpc.idle"),
                         start=RPC_START_TIME,

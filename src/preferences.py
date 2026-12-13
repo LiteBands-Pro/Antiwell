@@ -40,6 +40,8 @@ class PreferencesDialog(QDialog):
         self.discord_rpc = QCheckBox(t("pref.discord_rpc"))
         self.lsp_enabled = QCheckBox(t("pref.lsp_enabled"))
 
+        self.check_updates = QCheckBox(t("pref.check_updates"))
+
         editor_box = QGroupBox(t("pref.group.editor"))
         form = QFormLayout(editor_box)
         form.addRow(t("pref.language"), self.language_box)
@@ -54,6 +56,7 @@ class PreferencesDialog(QDialog):
         integ_layout = QVBoxLayout(integ_box)
         integ_layout.addWidget(self.discord_rpc)
         integ_layout.addWidget(self.lsp_enabled)
+        integ_layout.addWidget(self.check_updates)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok
@@ -86,6 +89,7 @@ class PreferencesDialog(QDialog):
             "smooth_scrolling": self.smooth_scroll,
             "discord_rpc": self.discord_rpc,
             "lsp_enabled": self.lsp_enabled,
+            "check_updates": self.check_updates,
         }
 
     def load_values(self, s):

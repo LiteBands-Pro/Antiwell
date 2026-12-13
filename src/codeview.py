@@ -1,14 +1,13 @@
 import os
 import re
-import asyncio
-import threading
-from PyQt6.QtCore import Qt, QRect, QSize, pyqtSignal, QObject, QTimer, QEasingCurve, QPropertyAnimation
+from PyQt6.QtCore import Qt, QRect, QSize, pyqtSignal, QObject, QEasingCurve, QPropertyAnimation
 from PyQt6.QtGui import QColor, QPainter, QSyntaxHighlighter, QTextCharFormat, QTextCursor, QTextDocument, QTextFormat
 from PyQt6.QtWidgets import (
     QWidget, QPlainTextEdit, QTextEdit, QListWidget, QMenu, QHBoxLayout,
     QFrame, QVBoxLayout, QLabel, QLineEdit, QToolButton, QGraphicsDropShadowEffect
 )
-from lsp import LspClient
+import lsp
+import syntax
 from i18n import t
 import theme
 import builtins
@@ -284,7 +283,7 @@ class AntiwellTextEdit(QPlainTextEdit):
     def _toggle_comment(self):
         prefix = self.comment_prefix
         blocks = [b for b in self._selected_blocks() if b.text().strip()]
-        if not blocks:
+        if not blocks or not prefix:
             return
         all_commented = all(b.text().lstrip().startswith(prefix) for b in blocks)
         min_indent = min(len(b.text()) - len(b.text().lstrip()) for b in blocks)
@@ -553,17 +552,9 @@ class AntiwellEditor(QFrame):
         self.highlighter = None
         self._current_file_path = None
 
-        self.lsp_timer = QTimer(self)
-        self.lsp_timer.setSingleShot(True)
-        self.lsp_timer.setInterval(250)
-        self.lsp_timer.timeout.connect(self._send_lsp_change)
-
-        self.lsp = LspClient()
-        self.loop = asyncio.new_event_loop()
         self.lsp_signals = LspSignals()
         self.lsp_signals.completions_ready.connect(self._display_popup)
-
-        threading.Thread(target=self._run_async_loop, daemon=True).start()
+        self._lsp_path = None
 
         self.text.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.text.customContextMenuRequested.connect(self._show_context_menu)
@@ -578,17 +569,14 @@ class AntiwellEditor(QFrame):
         self.lsp_enabled = True
         self._current_completions = []
 
-    def _send_lsp_change(self):
-        if self.lsp.running:
-            asyncio.run_coroutine_threadsafe(
-                self.lsp.did_change(self.text.toPlainText()), self.loop)
-
     def apply_settings(self, s):
         self.text.apply_settings(s)
         self.lsp_enabled = s["lsp_enabled"]
 
     def stop_lsp(self):
-        asyncio.run_coroutine_threadsafe(self.lsp.stop(), self.loop)
+        if self._lsp_path:
+            lsp.service.close(self._lsp_path)
+            self._lsp_path = None
 
     def set_file_path(self, file_path):
         self._current_file_path = file_path
@@ -607,11 +595,20 @@ class AntiwellEditor(QFrame):
             self.highlighter = MarkdownHighlighter(self.text.document())
             self.text.highlighter = self.highlighter
             self.text.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        elif ext in syntax.LANGUAGES:
+            self.highlighter = syntax.GenericHighlighter(self.text.document(), syntax.LANGUAGES[ext][0])
+            self.text.highlighter = self.highlighter
+            self.text.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         else:
             self.text.highlighter = None
             self.text.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.text.python_mode = (ext == ".py")
-        self.text.comment_prefix = "//" if ext in (".c", ".h", ".cpp", ".hpp", ".js", ".ts", ".java", ".rs", ".go") else "#"
+        if ext in (".json", ".css", ".html", ".htm", ".xml", ".svg"):
+            self.text.comment_prefix = None
+        elif ext in syntax.LANGUAGES and syntax.LANGUAGES[ext][0] in (syntax.JS, syntax.C, syntax.JAVA, syntax.RUST, syntax.GO):
+            self.text.comment_prefix = "//"
+        else:
+            self.text.comment_prefix = "#"
         self.text.is_markdown = ext in (".md", ".markdown")
         self.text.apply_wrap()
 
@@ -752,55 +749,29 @@ class AntiwellEditor(QFrame):
 
         return super().eventFilter(obj, event)
 
-    def _run_async_loop(self):
-        asyncio.set_event_loop(self.loop)
-        self.loop.run_forever()
-
-    def start_lsp(self, file_path=None):
-        if not self.lsp_enabled:
-            return
-        if file_path and not file_path.lower().endswith(".py"):
-            return
-        if not file_path:
-            file_path = os.path.join(os.getcwd(), "untitled.py")
-
-        self._current_file_path = file_path
-        root_path = os.path.dirname(os.path.abspath(file_path))
-        text_content = self.text.toPlainText()
-
-        async def init_sequence():
-            await self.lsp.stop()
-            if await self.lsp.start("python", root_path):
-                await self.lsp.did_open(file_path, text_content)
-
-        asyncio.run_coroutine_threadsafe(init_sequence(), self.loop)
-
     def _on_text_changed(self):
         self.text.set_search_highlights([])
-        if self.lsp.running:
-            self.lsp_timer.start()
 
     def _on_document_changed(self):
         if self.findbar.isVisible() and self.findbar.find.text():
             self.refresh_find(select=False)
 
     def show_completions(self):
-        if self.lsp_timer.isActive():
-            self.lsp_timer.stop()
-            self._send_lsp_change()
-        if not self.lsp.running:
+        path = self._current_file_path or os.path.join(os.getcwd(), f"untitled-{id(self)}.py")
+        if not self.lsp_enabled or not path.lower().endswith((".py", ".pyw", ".pyi")):
             return
-
+        if self._lsp_path != path:
+            self.stop_lsp()
+            self._lsp_path = path
         cursor = self.text.textCursor()
-        line = cursor.blockNumber()
-        col = cursor.columnNumber()
+        lsp.service.complete(path, self.text.toPlainText(), cursor.blockNumber(),
+                             cursor.positionInBlock(), self._emit_completions)
 
-        async def get_comp():
-            completions = await self.lsp.complete(line, col)
-            if completions:
-                self.lsp_signals.completions_ready.emit(completions)
-
-        asyncio.run_coroutine_threadsafe(get_comp(), self.loop)
+    def _emit_completions(self, completions):
+        try:
+            self.lsp_signals.completions_ready.emit(completions)
+        except RuntimeError:
+            pass  # tab was closed while the server was answering
 
     def _display_popup(self, completions):
         self._close_popup()
@@ -892,5 +863,4 @@ class AntiwellEditor(QFrame):
         self.text.clear()
 
     def shutdown(self):
-        fut = asyncio.run_coroutine_threadsafe(self.lsp.stop(), self.loop)
-        fut.add_done_callback(lambda _f: self.loop.call_soon_threadsafe(self.loop.stop))
+        self.stop_lsp()

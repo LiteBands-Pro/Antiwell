@@ -196,5 +196,10 @@
   "ui.lang.markdown": "Markdown",
   "ui.lang.plain": "Plain Text",
   "ui.refresh": "Refresh",
-  "ui.debug": "Debug"
+  "ui.debug": "Debug",
+  "util.update.install_q": "Version {ver} is available. Download and install it?",
+  "util.update.open_q": "Version {ver} is available. Open the download page?",
+  "util.update.downloading": "Downloading update...",
+  "util.update.restart": "Updated. Restart Antiwell to use the new version.",
+  "pref.check_updates": "Check for updates on startup"
 }

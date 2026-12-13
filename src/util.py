@@ -1,9 +1,6 @@
-import json
 import webbrowser
 import platform
 import subprocess
-import urllib.request
-import re
 import os
 from PyQt6.QtGui import QIcon, QPixmap, QColor
 from PyQt6.QtWidgets import QFileDialog, QMessageBox, QDialog, QVBoxLayout, QPushButton, QLabel, QGraphicsColorizeEffect, QTextBrowser
@@ -33,46 +30,6 @@ def project():
 
 def docs():
     webbrowser.open("https://github.com/ComicalSoftwares/Antimatter/wiki/Quick-Start-Guide")
-
-
-def update():
-    update_url = "https://api.github.com/repos/LiteBands-Pro/Antiwell/releases/latest"
-    try:
-        with urllib.request.urlopen(update_url, timeout=10) as resp:
-            if resp.status != 200:
-                QMessageBox.critical(None, t("util.update.title"), t("util.update.http_err", status=resp.status))
-                return
-            data = json.load(resp)
-    except Exception as e:
-        QMessageBox.critical(None, t("util.update.fail_title"), t("util.update.fail_body", err=e))
-        return
-
-    latest_tag = data.get("tag_name") or data.get("name") or ""
-    latest_version_nums = re.findall(r'\d+', latest_tag)
-    current_version_nums = re.findall(r'\d+', CURRENT_VERSION)
-
-    def cmp_ver(a_list, b_list):
-        a = [int(x) for x in a_list]
-        b = [int(x) for x in b_list]
-        L = max(len(a), len(b))
-        a += [0] * (L - len(a))
-        b += [0] * (L - len(b))
-        if a == b:
-            return 0
-        return 1 if a > b else -1
-
-    if not latest_version_nums:
-        res = QMessageBox.question(None, t("util.update.fail_title"), t("util.update.fallback_q"))
-        if res == QMessageBox.StandardButton.Yes:
-            webbrowser.open(data.get("html_url", "https://github.com/LiteBands-Pro/Antiwell"))
-        return
-
-    compare = cmp_ver(latest_version_nums, current_version_nums)
-    if compare <= 0:
-        QMessageBox.information(None, t("util.update.title"), t("util.update.up_to_date"))
-    else:
-        release_name = data.get("name") or latest_tag
-        QMessageBox.information(None, t("util.update.avail_title"), t("util.update.avail_body", ver=release_name))
 
 
 def about_window(content, is_html=False):

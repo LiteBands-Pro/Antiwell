@@ -12,6 +12,12 @@ from i18n import t
 import theme
 
 
+def _ruff():
+    if getattr(sys, "frozen", False):
+        return [os.path.join(sys._MEIPASS, "ruff.exe" if sys.platform == "win32" else "ruff")]
+    return [sys.executable, "-m", "ruff"]
+
+
 class IssuesDialog(QDialog):
     def __init__(self, editor_view, parent=None):
         super().__init__(parent)
@@ -78,7 +84,7 @@ class IssuesDialog(QDialog):
             return
 
         try:
-            res = subprocess.run([sys.executable, "-m", "ruff", "check", "--output-format=concise", self.file_path], capture_output=True, text=True)
+            res = subprocess.run([*_ruff(), "check", "--output-format=concise", self.file_path], capture_output=True, text=True)
             lines = (res.stdout + res.stderr).splitlines()
 
             row = 0

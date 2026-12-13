@@ -56,8 +56,11 @@ jobs:
         if: inputs.version != ''
         run: sed -i 's/^CURRENT_VERSION = .*/CURRENT_VERSION = "${{ needs.prepare.outputs.tag }}"/' src/util.py
       - run: pip install -r dependencies/linux.txt pyinstaller
-      - run: >
+      - shell: bash
+        run: >
           pyinstaller --onefile --windowed --name Antiwell --collect-all pyte
+          --collect-all pylsp --collect-all jedi --collect-all parso --copy-metadata python-lsp-server
+          --add-binary "$(which ruff):."
           --add-data "src/locales:locales" --add-data "src/assets:assets"
           --add-data "src/AppIcon.png:." --add-data "src/about.txt:."
           src/main.py
@@ -81,9 +84,12 @@ jobs:
         run: sed -i 's/^CURRENT_VERSION = .*/CURRENT_VERSION = "${{ needs.prepare.outputs.tag }}"/' src/util.py
       - run: pip install -r dependencies/windows.txt pyinstaller
       - name: Build exe
+        shell: bash
         run: >
           pyinstaller --onefile --windowed --name Antiwell --icon AppIcon.ico
           --collect-all pyte --collect-all winpty
+          --collect-all pylsp --collect-all jedi --collect-all parso --copy-metadata python-lsp-server
+          --add-binary "$(which ruff);."
           --add-data "src/locales;locales" --add-data "src/assets;assets"
           --add-data "src/AppIcon.png;." --add-data "src/about.txt;."
           src/main.py

@@ -1,4 +1,16 @@
 import sys
+
+if getattr(sys, "frozen", False) and sys.argv[1:3] == ["-m", "pylsp"]:
+    # packaged builds: sys.executable is Antiwell itself, so serve the language server here
+    if sys.stdin is None:
+        sys.stdin = open(0, "r", encoding="utf-8")
+    if sys.stdout is None:
+        sys.stdout = open(1, "w", encoding="utf-8")
+    from pylsp.__main__ import main as pylsp_main
+    sys.argv = [sys.argv[0]]
+    pylsp_main()
+    sys.exit(0)
+
 import os
 import platform
 import subprocess
@@ -17,8 +29,9 @@ from PyQt6.QtWidgets import (
 import codeview
 import task
 import util
-import terminal
-import git
+import lsp
+import syntax
+import updater
 import discord
 from issues import IssuesDialog
 from i18n import t, set_language
@@ -91,7 +104,7 @@ class AntiwellApp(QMainWindow):
         if not self.sandboxed:
             self.card_fourth = self.welcome_widget.add_card(
                 ActionCard("git", _lab("menu.git.dashboard"), _key("menu.git.dashboard")))
-            self.card_fourth.clicked.connect(lambda: git.open_git_manager(self))
+            self.card_fourth.clicked.connect(lambda: self.open_git())
         else:
             self.card_fourth = self.welcome_widget.add_card(
                 ActionCard("settings", _lab("menu.tools.preferences"), _key("menu.tools.preferences")))
@@ -160,8 +173,8 @@ class AntiwellApp(QMainWindow):
         term_body = QWidget()
         term_body_layout = QVBoxLayout(term_body)
         term_body_layout.setContentsMargins(14, 8, 8, 8)
-        self.terminal_widget = terminal.AntiwellTerminal(self)
-        term_body_layout.addWidget(self.terminal_widget)
+        self.terminal_widget = None  # created on first use
+        self.term_body_layout = term_body_layout
         term_layout.addWidget(term_body, 1)
         self.terminal_container.hide()
         self.splitter.addWidget(self.terminal_container)
@@ -281,7 +294,7 @@ class AntiwellApp(QMainWindow):
         self.hb_run = self._header_button("play", _lab("menu.task.run"), self.Drun, primary=True)
         self.hb_issues = self._header_button("bug", _lab("menu.task.issues"), self.issues)
         self.hb_build = self._header_button("hammer", _lab("menu.task.build"), task.compile)
-        self.hb_git = self._header_button("git", t("ui.git_short"), lambda: git.open_git_manager(self))
+        self.hb_git = self._header_button("git", t("ui.git_short"), lambda: self.open_git())
         self.hb_terminal = self._header_button("terminal", t("ui.terminal"), self.toggle_terminal)
         self.hb_terminal.setCheckable(True)
         self.hb_debug = self._header_button("bug-play", t("ui.debug"), lambda: self.Drun(debug=True))
@@ -325,7 +338,7 @@ class AntiwellApp(QMainWindow):
                              lambda: self._ed(lambda ed: ed.open_find(False)))
         self.ab_terminal = None
         if not self.sandboxed:
-            self.ab_git = add("git", _lab("menu.git.dashboard"), lambda: git.open_git_manager(self))
+            self.ab_git = add("git", _lab("menu.git.dashboard"), lambda: self.open_git())
             self.ab_run = add("play", _lab("menu.task.run"), self.Drun)
             self.ab_terminal = add("terminal", t("ui.terminal"), self.toggle_terminal, True)
         bar.addWidget(self._spacer())
@@ -371,7 +384,8 @@ class AntiwellApp(QMainWindow):
         elif path.endswith((".py", ".pyw", ".pyi")) or not path:
             lang = t("ui.lang.python") if (path or getattr(ed.text, "python_mode", False)) else t("ui.lang.plain")
         else:
-            lang = t("ui.lang.plain")
+            ext = os.path.splitext(path)[1]
+            lang = syntax.LANGUAGES[ext][1] if ext in syntax.LANGUAGES else t("ui.lang.plain")
         self.st_lang.set_text(lang)
 
     def _git_branch(self):
@@ -464,7 +478,8 @@ class AntiwellApp(QMainWindow):
         for col in range(1, 4):
             self.tree.setColumnHidden(col, True)
         self.sidebar_stack.setCurrentWidget(self.tree)
-        self.terminal_widget.set_cwd(folder)
+        if self.terminal_widget:
+            self.terminal_widget.set_cwd(folder)
         self._update_window_title()
         self._refresh_branch()
         if not self.sidebar_dock.isVisible():
@@ -670,7 +685,7 @@ class AntiwellApp(QMainWindow):
         tools_menu = self._menu(menubar, t("menu.tools"))
         if not task.is_sandboxed():
             tools_menu.addAction(t("menu.tools.venv"), util.project)
-            tools_menu.addAction(t("menu.tools.updates"), util.update)
+            tools_menu.addAction(t("menu.tools.updates"), lambda: updater.check(self))
             tools_menu.addSeparator()
         if self.settings.get("discord_rpc", True):
             tools_menu.addAction(t("menu.tools.rpc_reset"), discord.init_discord)
@@ -683,7 +698,7 @@ class AntiwellApp(QMainWindow):
 
         if not task.is_sandboxed():
             git_menu = self._menu(menubar, t("menu.git"))
-            git_menu.addAction(t("menu.git.dashboard"), lambda: git.open_git_manager(self))
+            git_menu.addAction(t("menu.git.dashboard"), lambda: self.open_git())
 
     def _menu(self, menubar, title):
         menu = menubar.addMenu(title)
@@ -708,7 +723,7 @@ class AntiwellApp(QMainWindow):
                 ("Ctrl+R", lambda: self._ed(lambda ed: ed.open_find(True))),
                 ("F1", util.docs),
                 ("Ctrl+T", self.toggle_terminal),
-                ("Ctrl+G", lambda: git.open_git_manager(self)),
+                ("Ctrl+G", lambda: self.open_git()),
                 ("F2", util.about),
                 ("Ctrl+,", self.open_preferences),
                 ("Ctrl+Shift+O", self.open_project_folder)
@@ -791,9 +806,6 @@ class AntiwellApp(QMainWindow):
         editor.text.textChanged.connect(lambda: self.mark_tab_modified(editor))
         editor.text.cursorPositionChanged.connect(self._update_status)
 
-        if file_path and hasattr(editor, "start_lsp"):
-            editor.start_lsp(file_path)
-
         self.stack.setCurrentIndex(1)
         self.tabs.setCurrentIndex(index)
         self._update_status()
@@ -822,9 +834,8 @@ class AntiwellApp(QMainWindow):
             editor.apply_settings(self.settings)
             if not self.settings["lsp_enabled"]:
                 editor.stop_lsp()
-            elif not old["lsp_enabled"] and editor._current_file_path \
-                    and editor._current_file_path.lower().endswith(".py"):
-                editor.start_lsp(editor._current_file_path)
+        if not self.settings["lsp_enabled"]:
+            lsp.service.shutdown()
 
         self._update_status()
 
@@ -956,8 +967,6 @@ class AntiwellApp(QMainWindow):
             self.tabs_data[editor]["path"] = path2
             self.tabs_data[editor]["title"] = filename
             self.mark_tab_saved(editor)
-            if hasattr(editor, "start_lsp"):
-                editor.start_lsp(path2)
             if hasattr(editor, "set_file_path"):
                 editor.set_file_path(path2)
             discord.update_rpc(filename)
@@ -986,7 +995,20 @@ class AntiwellApp(QMainWindow):
             return False
         return True
 
+    def open_git(self):
+        import git
+        git.open_git_manager(self)
+
+    def _ensure_terminal(self):
+        if self.terminal_widget is None:
+            import terminal
+            self.terminal_widget = terminal.AntiwellTerminal(self)
+            if self.project_root:
+                self.terminal_widget.set_cwd(self.project_root)
+            self.term_body_layout.addWidget(self.terminal_widget)
+
     def show_terminal(self):
+        self._ensure_terminal()
         if not self.terminal_container.isVisible():
             self.sidebar_was_visible = self.sidebar_dock.isVisible()
             self.terminal_container.show()
@@ -1032,10 +1054,14 @@ class AntiwellApp(QMainWindow):
 
     def closeEvent(self, event):
         for widget in list(self.tabs_data):
-            widget.shutdown()
             if not self._confirm_discard(widget):
                 event.ignore()
                 return
+        for widget in list(self.tabs_data):
+            widget.shutdown()
+        lsp.service.shutdown()
+        if self.terminal_widget:
+            self.terminal_widget.term.shutdown()
         super().closeEvent(event)
 
     def show_files(self):
@@ -1057,4 +1083,6 @@ if __name__ == "__main__":
     window.show()
     if window.settings["discord_rpc"]:
         discord.init_discord()
+    if window.settings["check_updates"]:
+        QTimer.singleShot(3000, lambda: updater.check(window, quiet=True))
     sys.exit(app.exec())

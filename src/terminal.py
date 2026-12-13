@@ -42,7 +42,7 @@ def resolve_color(value, default):
 
 
 class TerminalScreen(pyte.HistoryScreen):
-    def __init__(self, columns, lines, history=5000):
+    def __init__(self, columns, lines, history=1000):
         super().__init__(columns, lines, history=history, ratio=0.3)
 
 class UnixPtyBackend(QObject):
