@@ -1,95 +1,121 @@
-name: Nightly Build
+name: Build and Release
 
 on:
   schedule:
-    - cron: '0 14 * * *' # Runs daily at 14:00 UTC (15:00 UTC+1)
-  workflow_dispatch: # Lets you trigger a build manually from GitHub
+    - cron: '0 14 * * *'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Stable version, e.g. 2.2 (empty = nightly)'
+        required: false
 
 permissions:
   contents: write
 
+concurrency: release
+
 jobs:
-  check-changes:
+  prepare:
     runs-on: ubuntu-latest
     outputs:
-      should_build: ${{ steps.check.outputs.should_build }}
+      build: ${{ steps.p.outputs.build }}
+      tag: ${{ steps.p.outputs.tag }}
     steps:
-      - name: Check if commit matches last release
-        id: check
+      - id: p
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          REPO: ${{ github.repository }}
         run: |
-          # Get the tag name of the most recent release (including prereleases)
-          LAST_TAG=$(gh release list --repo "${{ github.repository }}" --limit 1 --json tagName -q '.[0].tagName')
-
-          if [ -z "$LAST_TAG" ]; then
-            echo "No previous release found. Proceeding with build."
-            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          if [ -n "$VERSION" ]; then
+            [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+)*$ ]] || { echo "Bad version"; exit 1; }
+            echo "tag=$VERSION" >> "$GITHUB_OUTPUT"
+            echo "build=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-
-          # Resolve the tag to its full commit SHA
-          LAST_COMMIT=$(gh api "repos/${{ github.repository }}/git/refs/tags/${LAST_TAG}" -q '.object.sha')
-          
-          # If the tag is an annotated tag, dereference it to get the underlying commit SHA
-          OBJ_TYPE=$(gh api "repos/${{ github.repository }}/git/refs/tags/${LAST_TAG}" -q '.object.type')
-          if [ "$OBJ_TYPE" = "tag" ]; then
-            LAST_COMMIT=$(gh api "repos/${{ github.repository }}/git/tags/${LAST_COMMIT}" -q '.object.sha')
-          fi
-
-          echo "Last release tag: $LAST_TAG ($LAST_COMMIT)"
-          echo "Current HEAD commit: ${{ github.sha }}"
-
-          if [ "$LAST_COMMIT" = "${{ github.sha }}" ]; then
-            echo "Commit hash is identical to the last release. Cancelling build."
-            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          echo "tag=nightly-${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+          LAST=$(gh release list --repo "$REPO" --limit 1 --json tagName -q '.[0].tagName')
+          SHA=""
+          if [ -n "$LAST" ]; then SHA=$(gh api "repos/$REPO/commits/$LAST" -q .sha); fi
+          if [ "$SHA" = "${{ github.sha }}" ]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
           else
-            echo "New commits detected. Proceeding with build."
-            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            echo "build=true" >> "$GITHUB_OUTPUT"
           fi
 
   build-linux:
-    needs: check-changes
-    if: needs.check-changes.outputs.should_build == 'true'
+    needs: prepare
+    if: needs.prepare.outputs.build == 'true'
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.14'
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r dependencies/linux.txt pyinstaller
-
-      - name: Build Antiwell's next Nightly version
-        run: |
-          pyinstaller --onefile --windowed --collect-all "pyte" --icon "src/AppIcon.png" --name "Antiwell" --add-data "src/locales:locales" --add-data "AppIcon.ico:." --add-data "src/AppIcon.png:." --add-data "src/about.txt:." src/main.py
-
-      - name: Get latest commit info
-        id: commit_info
-        run: |
-          COMMIT_MSG=$(git log -15 --pretty=%s)
-          COMMIT_SHORT=$(git rev-parse --short HEAD)
-          COMMIT_AUTHOR=$(git log -15 --pretty=%an)
-          echo "msg=$COMMIT_MSG" >> "$GITHUB_OUTPUT"
-          echo "short=$COMMIT_SHORT" >> "$GITHUB_OUTPUT"
-          echo "author=$COMMIT_AUTHOR" >> "$GITHUB_OUTPUT"
-
-      - name: Publish nightly release
-        uses: softprops/action-gh-release@v2
+      - name: Set version
+        if: inputs.version != ''
+        run: sed -i 's/^CURRENT_VERSION = .*/CURRENT_VERSION = "${{ needs.prepare.outputs.tag }}"/' src/util.py
+      - run: pip install -r dependencies/linux.txt pyinstaller
+      - run: >
+          pyinstaller --onefile --windowed --name Antiwell --collect-all pyte
+          --add-data "src/locales:locales" --add-data "src/assets:assets"
+          --add-data "src/AppIcon.png:." --add-data "src/about.txt:."
+          src/main.py
+      - uses: actions/upload-artifact@v4
         with:
-          tag_name: nightly-${{ github.run_number }}
-          name: Nightly Release
-          prerelease: true
-          make_latest: false
-          files: dist/Antiwell
-          body: |
-            # Antiwell Nightly
-            This is a **nightly build** for Antiwell, it may be unstable.. **use at your own risk and do not open issues concerning nightly builds.**
-            This build contains the last set of commits pushed to this repo:
-            - `${{ steps.commit_info.outputs.short }}` — ${{ steps.commit_info.outputs.msg }} (${{ steps.commit_info.outputs.author }})
+          name: linux
+          path: dist/Antiwell
+
+  build-windows:
+    needs: prepare
+    if: needs.prepare.outputs.build == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Set version
+        if: inputs.version != ''
+        shell: bash
+        run: sed -i 's/^CURRENT_VERSION = .*/CURRENT_VERSION = "${{ needs.prepare.outputs.tag }}"/' src/util.py
+      - run: pip install -r dependencies/windows.txt pyinstaller
+      - name: Build exe
+        run: >
+          pyinstaller --onefile --windowed --name Antiwell --icon AppIcon.ico
+          --collect-all pyte --collect-all winpty
+          --add-data "src/locales;locales" --add-data "src/assets;assets"
+          --add-data "src/AppIcon.png;." --add-data "src/about.txt;."
+          src/main.py
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --version=6.4.3 -y --no-progress }
+          & $iscc "/DAppVersion=${{ needs.prepare.outputs.tag }}" installer.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/antiwell_setup.exe
+
+  release:
+    needs: [prepare, build-linux, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: Antiwell ${{ needs.prepare.outputs.tag }}
+          prerelease: ${{ inputs.version == '' }}
+          make_latest: ${{ inputs.version != '' }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            out/Antiwell
+            out/antiwell_setup.exe
