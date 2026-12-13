@@ -89,7 +89,7 @@ jobs:
           pyinstaller --onefile --windowed --name Antiwell --icon AppIcon.ico
           --collect-all pyte --collect-all winpty
           --collect-all pylsp --collect-all jedi --collect-all parso --copy-metadata python-lsp-server
-          --add-binary "$(which ruff);."
+          --add-binary "$(python -c 'from ruff.__main__ import find_ruff_bin as f; print(f())');."
           --add-data "src/locales;locales" --add-data "src/assets;assets"
           --add-data "src/AppIcon.png;." --add-data "src/about.txt;."
           src/main.py
